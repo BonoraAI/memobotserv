@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+.memobotserv/
+coverage/
+staging/
+installation.json
+pending-write.json
+preview-hold.json
+attempt-*
+*.log
+*.tgz

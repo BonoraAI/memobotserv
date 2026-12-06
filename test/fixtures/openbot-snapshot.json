@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "activeAgentIds": ["agent-12345678-1234-4234-8234-123456789abc"],
+  "agents": [
+    {
+      "id": "agent-12345678-1234-4234-8234-123456789abc",
+      "profile": { "name": "Agente Fictício", "title": "Pesquisa", "description": "Exemplo para teste." },
+      "skills": [
+        { "skillId": "local-skill-12345678-1234-4234-8234-123456789abc", "slug": "revisar-relatorios", "version": 1, "enabled": false }
+      ],
+      "memories": {
+        "source": "openbot.list_memories",
+        "agentId": "agent-12345678-1234-4234-8234-123456789abc",
+        "records": [{ "id": "memory-ficticia", "text": "Use datas no formato ISO.", "inclusion": "searchable" }]
+      },
+      "learnings": {
+        "source": "authorized_learnings_export",
+        "agentId": "agent-12345678-1234-4234-8234-123456789abc",
+        "records": [{ "id": "learning-ficticio", "text": "Datas de exemplo foram validadas em janeiro." }]
+      }
+    }
+  ],
+  "skillManifests": [
+    { "skillId": "local-skill-12345678-1234-4234-8234-123456789abc", "version": 1, "sha256": "efc27d8aa9ddd3a5d56025fb75c3d317818f2b8a8dd780adbd4af653aa6fd1fa", "files": ["SKILL.md", "referencias/lista.md"] },
+    { "skillId": "local-skill-12345678-1234-4234-8234-123456789abc", "version": 2, "sha256": "ee19923b7dc0c3998ce7d03542aef33d42273ffe4d99163f091035fd32af74f6", "files": ["SKILL.md", "referencias/lista.md"] }
+  ],
+  "publishedSkills": [
+    { "skillId": "local-skill-12345678-1234-4234-8234-123456789abc", "slug": "revisar-relatorios", "version": 2 }
+  ]
+}

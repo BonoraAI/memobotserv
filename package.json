@@ -1,0 +1,29 @@
+{
+  "name": "memobotserv",
+  "version": "0.1.0",
+  "description": "MCP server and synchronizer for versioned agent documents in private GitHub repositories.",
+  "type": "module",
+  "bin": {
+    "memobotserv": "src/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "sync": "node src/sync.js",
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/cli.js && node --check src/sync.js && node --check src/index.js && node --check src/local-launcher.cjs && node --check src/release-integrity.cjs && node --check src/installed-sync.js"
+  },
+  "files": [
+    "src/",
+    "sync-security/",
+    "templates/",
+    "npm-shrinkwrap.json"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "yauzl": "3.4.0",
+    "zod": "4.6.7"
+  }
+}
