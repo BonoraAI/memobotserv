@@ -1,6 +1,6 @@
 {
   "name": "memobotserv",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server and synchronizer for versioned agent documents in private GitHub repositories.",
   "type": "module",
   "bin": {
@@ -13,7 +13,7 @@
     "start": "node src/index.js",
     "sync": "node src/sync.js",
     "test": "node --test test/*.test.js",
-    "check": "node --check src/cli.js && node --check src/sync.js && node --check src/index.js && node --check src/local-launcher.cjs && node --check src/release-integrity.cjs && node --check src/installed-sync.js"
+    "check": "node --check src/cli.js && node --check src/release-discovery.js && node --check src/sync.js && node --check src/index.js && node --check src/local-launcher.cjs && node --check src/release-integrity.cjs && node --check src/installed-sync.js"
   },
   "files": [
     "src/",

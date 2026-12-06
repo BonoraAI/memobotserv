@@ -31,12 +31,16 @@ Os testes devem usar somente fixtures fictícias e serviços simulados. Não con
 
 ## Integridade de releases
 
-- A distribuição v0.1.0 é pelo GitHub; não documente ou publique uma instalação pelo npm.
-- Documente `init` de instalação somente com `--ignore-scripts`, um commit Git de 40 caracteres e o SHA-256 da árvore da mesma revisão aprovada pelo release.
-- `init --plan` também exige o commit e o SHA-256 da árvore aprovada; ele verifica se o pacote baixado corresponde ao digest informado. Gere o digest em checkout limpo do mesmo commit, no processo de release. Não use um digest calculado de uma cópia desconhecida como referência confiável.
+- A distribuição usa o GitHub. Nas notas da versão, publique a linha completa de instalação com `--ignore-scripts`, o commit de 40 caracteres e o SHA-256 calculado em checkout limpo desse commit com `node src/cli.js release-digest`.
+- Inclua exatamente uma linha de metadados nas notas, no formato abaixo. Use o SHA completo do commit ao qual a tag aponta e o digest de execução aprovado no QA. Publique a linha junto com a instalação legível.
+- `init` e `init --plan` sem pins exibem um comando com commit fixo. Mantenha essa descoberta limitada a consultas públicas da release e da tag. A prévia e a instalação com commit fixo validam o pacote antes de acessar o keyring.
 - Depois da instalação, chame `routine`, `collect`, `sync`, `mcp`, `upgrade` e `uninstall` pelo executável nativo `launcher.executable`, acrescente `launcher.prefixArgs` e preserve os argumentos separados.
 - O chamador inicia o Node com um ambiente restrito. Só abre o cofre para `sync` e `mcp`, depois que a verificação local passou. Use credenciais fictícias nos testes e deixe `MEMOBOT_GITHUB_TOKEN` ausente no processo inicial.
 - Para atualização, use checkout limpo da revisão revisada, instale dependências com `npm ci --ignore-scripts` e passe o caminho absoluto desse checkout e os dois pins da mesma revisão ao launcher `upgrade`. O launcher permanece fixo e a atualização preserva a skill e o recibo já importados.
+
+```text
+<!-- memobotserv-pins:v1 commit=<40-hex> tree-sha256=<64-hex> -->
+```
 
 ## Pull requests
 

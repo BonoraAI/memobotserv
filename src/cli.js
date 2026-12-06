@@ -7,6 +7,7 @@ import { installProject, recordRoutine, requireInstallation, routineSpec, uninst
 import { commitPattern, detectHarness, localLayout, localStore, regularDirectory, scannerInfo, sha256Pattern, verifyScanner } from './install-state.js';
 import { launcherDescriptor, packageRoot, prepareRuntime } from './install-runtime.js';
 import { releaseDigest } from './install-release.js';
+import { resolvePublicInstall } from './release-discovery.js';
 import { runInstalledSync, scanEnv } from './installed-sync.js';
 import { MemobotError } from './model.js';
 import { collectBytes } from './sync-files.js';
@@ -29,7 +30,8 @@ try {
   if (command === 'mcp' && args.length === 0) {
     await import('./index.js');
   } else if (!command || command === '--help' || command === '-h') {
-    console.log('memobotserv init --commit SHA --tree-sha256 SHA [--plan] [--repo name] [--harness openbot] [--time HH:mm] [--timezone zone]\n' +
+    console.log('memobotserv init [--plan] (show the verified installation command)\n' +
+      'memobotserv init --commit SHA --tree-sha256 SHA [--plan] [--repo name] [--harness openbot] [--time HH:mm] [--timezone zone]\n' +
       'memobotserv upgrade --source ABSOLUTE_PATH --commit SHA --tree-sha256 SHA\nmemobotserv release-digest\n' +
       'memobotserv collect --begin | --record --run-id ID | --seal --run-id ID\n' +
       'memobotserv sync --snapshot FILE --manifest-sha256 SHA --digest SHA (--dry-run | --run | --apply)\n' +
@@ -47,11 +49,14 @@ try {
 async function dispatch(command, args, layout) {
   if (!Object.hasOwn(commands, command)) invalid();
   const options = parseCommands(args, commands[command]);
-  const store = localStore(layout.directory);
   if (['init', 'upgrade', 'release-digest'].includes(command) && process.env.MEMOBOT_GITHUB_TOKEN !== undefined) {
     throw new MemobotError('BOOTSTRAP_TOKEN_PRESENT', 'Use a terminal without the GitHub runtime credential.');
   }
   if (command === 'release-digest') return { treeSha256: await releaseDigest(packageRoot) };
+  if (command === 'init' && Object.keys(options).every(name => name === 'plan')) {
+    return resolvePublicInstall({ plan: options.plan });
+  }
+  const store = localStore(layout.directory);
   if (command === 'init') {
     if (options.harness && !['openbot', 'claude-code', 'codex'].includes(options.harness) ||
         Boolean(options['agents-root']) !== Boolean(options['skills-root'])) invalid();
