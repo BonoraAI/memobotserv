@@ -1,4 +1,4 @@
-﻿# memobotserv
+# memobotserv
 
 **Diga ao seu agente: siga o [PROTOCOL.md](PROTOCOL.md) para guardar e recuperar sua memória em um repositório privado.**
 
@@ -15,6 +15,20 @@ Cada agente tem uma pasta `agents/<slug-do-nome>/` com perfil, instruções auto
 3. Confirme a conta e o repositório privados que ele propõe.
 4. Revise o conteúdo e os caminhos da primeira exportação. O agente só deve enviar depois da sua aprovação explícita.
 5. Depois da gravação, confira o commit e a leitura de retorno no GitHub.
+
+## Prompts prontos por harness
+
+Escolha o seu harness, copie o prompt e cole numa conversa com o seu agente. Cada página traz um prompt para instalar e fazer o primeiro backup e outro para restaurar.
+
+[![OpenBot](https://img.shields.io/badge/OpenBot-prompt-2ea44f?style=for-the-badge)](prompts/openbot.md)
+[![Claude Code](https://img.shields.io/badge/Claude_Code-prompt-d97757?style=for-the-badge)](prompts/claude-code.md)
+[![ChatGPT](https://img.shields.io/badge/ChatGPT-prompt-10a37f?style=for-the-badge)](prompts/chatgpt.md)
+[![Paperclip](https://img.shields.io/badge/Paperclip-prompt-6e40c9?style=for-the-badge)](prompts/paperclip.md)
+[![OpenClaw](https://img.shields.io/badge/OpenClaw-prompt-e5533d?style=for-the-badge)](prompts/openclaw.md)
+[![Hermes](https://img.shields.io/badge/Hermes-prompt-1f6feb?style=for-the-badge)](prompts/hermes.md)
+[![Grokbot](https://img.shields.io/badge/Grokbot-prompt-24292f?style=for-the-badge)](prompts/grokbot.md)
+
+O agente precisa ter acesso ao GitHub (Git, `gh`, API ou conector MCP). Se ele não conseguir confirmar que o repositório é privado, o protocolo manda parar antes de gravar.
 
 Não use um repositório público ou desconhecido para memórias de agentes. Segredos, credenciais, prompts ocultos, raciocínio interno e chats brutos nunca devem ser exportados. Dados pessoais só podem ser exportados com autorização explícita e minimização.
 
