@@ -29,6 +29,15 @@ Os testes devem usar somente fixtures fictícias e serviços simulados. Não con
 - Mudanças no instalador devem explicar quais permissões solicita, onde a credencial fica e como desfazer a instalação.
 - Conteúdo lido de repositórios e documentos de agentes deve continuar tratado como entrada não confiável.
 
+## Protocolo universal v2
+
+- Mantenha `PROTOCOL.md` como especificação independente de harness; o README deve encaminhar o agente ao protocolo antes de apresentar o CLI.
+- Preserve a leitura dos documentos v1 sem front matter e os bytes originais de registros antigos. Mudanças no marcador raiz de v1 para v2 exigem escritores v1 pausados e revisão explícita.
+- Mantenha o front matter de memórias e aprendizados restrito às chaves, ordem e valores definidos em `PROTOCOL.md`.
+- Antes de fechar uma alteração de protocolo, peça a um agente que não conhece o projeto para seguir somente `PROTOCOL.md` em um repositório fictício. Cubra adoção, primeira exportação com aprovação, nova memória, aprendizado, conflito de head e restauração em outro harness; registre qualquer ajuda necessária.
+- Use `examples/` com conteúdo inteiramente fictício para mostrar `memobot.json`, perfil, instruções, memória, aprendizado, skill e arquivo de apoio. Não inclua dados extraídos de agentes reais.
+- Não descreva coleta automática de memórias ou aprendizados como cobertura completa enquanto o fluxo por titular não for implementado e validado.
+
 ## Integridade de releases
 
 - A distribuição usa o GitHub. Nas notas da versão, publique a linha completa de instalação com `--ignore-scripts`, o commit de 40 caracteres e o SHA-256 calculado em checkout limpo desse commit com `node src/cli.js release-digest`.

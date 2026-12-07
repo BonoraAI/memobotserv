@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 2,
+  "id": "curador-ficticio",
+  "name": "Curador de Amostras",
+  "description": "Revisa as fichas de um catálogo fictício de objetos de papel.",
+  "role": "Revisor de fichas"
+}

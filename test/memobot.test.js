@@ -24,6 +24,7 @@ test('stdio: carrega o launcher, anuncia e chama as quatro ferramentas', async t
     cwd: root,
     env: {
       MEMOBOT_GITHUB_REPO: settings.repository,
+      MEMOBOT_GITHUB_REPO_ID: String(settings.repositoryId),
       MEMOBOT_AGENT_ID: settings.agentId,
       MEMOBOT_GITHUB_TOKEN: settings.token,
       MEMOBOT_ROLE: 'admin',
@@ -84,6 +85,60 @@ test('dois escritores concorrentes em documentos distintos preservam ambos', asy
   assert.equal(fixture.mutationCalls, 3);
   const results = await Promise.all(paths.map(path => one.get(path)));
   assert.deepEqual(results.map(item => item.content), ['Primeiro documento fictício', 'Segundo documento fictício']);
+});
+
+test('edição e restauração abortam quando a prova do destino muda antes do commit', async () => {
+  for (const { operation, metadata } of [
+    { operation: 'put', metadata: { id: settings.repositoryId + 1 } },
+    { operation: 'put', metadata: { private: false, visibility: 'public' } },
+    { operation: 'restore', metadata: { owner: { login: 'transferred' } } },
+    { operation: 'restore', metadata: { default_branch: 'changed' } },
+  ]) {
+    const fixture = new FakeGitHub();
+    fixture.addExternalChanges({ 'agents/exemplo/memories/preferencia.md': 'Revisão fictícia posterior' });
+    const head = fixture.head;
+    let repositoryReads = 0;
+    let posts = 0;
+    const options = { ...settings, role: 'admin' };
+    const github = new GitHub(options, async (url, request) => {
+      const { pathname } = new URL(url);
+      if (request.method === 'POST') posts += 1;
+      const response = await fixture.fetch(url, request);
+      if (pathname === '/repos/' + settings.repository && ++repositoryReads === 2) {
+        return Response.json({ ...await response.json(), ...metadata });
+      }
+      return response;
+    });
+    const admin = new Memobot(options, github);
+    const apply = operation === 'put'
+      ? admin.put({ ...memoryArg('novo'), expectedRevision: null, content: 'Texto fictício' })
+      : admin.restore({ sourceRevision: fixture.initial, expectedHead: head, apply: true });
+    await assert.rejects(apply, responseCode('UNSAFE_REPOSITORY'));
+    assert.equal(repositoryReads, 2);
+    assert.equal(posts, 0);
+    assert.equal(fixture.head, head);
+  }
+});
+
+test('cada mutação recebe uma nova prova do destino imediatamente antes do POST', async () => {
+  const fixture = new FakeGitHub();
+  let previous;
+  let writes = 0;
+  const github = new GitHub(settings, async (url, request) => {
+    const { pathname } = new URL(url);
+    if (request.method === 'POST') {
+      assert.equal(pathname, '/graphql');
+      assert.deepEqual(previous, { pathname: '/repos/' + settings.repository, method: 'GET', cache: 'no-store' });
+      writes += 1;
+    }
+    previous = { pathname, method: request.method, cache: request.cache };
+    return fixture.fetch(url, request);
+  });
+  const agent = new Memobot(settings, github);
+  for (const id of ['primeiro', 'segundo']) {
+    await agent.put({ ...memoryArg(id), expectedRevision: null, content: 'Texto fictício' });
+  }
+  assert.equal(writes, 2);
 });
 
 test('resposta perdida depois de persistir é reconciliada com um único commit', async () => {
@@ -225,8 +280,11 @@ test('skills e arquivos de suporte são validados e acessíveis pelo contrato', 
   assert.match(fetched.content, /^---/);
   const list = await admin.list({ kind: 'skill_file' });
   assert.equal(list.items[0].id, skill + '/referencias/lista.md');
-  await assert.rejects(admin.put({ kind: 'skill_file', id: skill + '/../../escapa.md', expectedRevision: null, content: 'Teste' }),
-    responseCode('INVALID_ID'));
+  for (const path of ['../../escapa.md', 'sub\\arquivo.md', 'nome\n.md', 'nome.md\r', '\tref.md', 'ref\0.md',
+    'caf\u00e9.md', 'ref\u007f.md', 'a..b.md', 'a.md.', 'com1.txt', 'dir/aux.md', 'a/b/c/d/e.md', 'a'.repeat(65)]) {
+    await assert.rejects(admin.put({ kind: 'skill_file', id: skill + '/' + path, expectedRevision: null, content: 'Teste' }),
+      responseCode('INVALID_ID'));
+  }
   await assert.rejects(admin.put({ kind: 'skill_file', id: 'ausente/arquivo.md', expectedRevision: null, content: 'Teste' }),
     responseCode('SKILL_NOT_FOUND'));
   await assert.rejects(admin.put({ kind: 'skill', id: skill, expectedRevision: fetched.revision, content: 'Inválido' }),

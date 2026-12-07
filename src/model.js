@@ -18,22 +18,103 @@ const maxDocumentBytes = 128 * 1024;
 const privateMaterial = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:github_pat_|gh[pousr]_|sk-(?:proj-|live-|test-)?)[A-Za-z0-9_-]{16,}|\bAKIA[A-Z0-9]{16}\b|\b(?:password|passwd|client[_ -]?secret|api[_ -]?key|access[_ -]?token|refresh[_ -]?token)\s*["']?\s*[:=]\s*["']?[A-Za-z0-9_./+=-]{8,}/i;
 
 const profile = z.strictObject({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
   id: logicalId,
   name: z.string().min(1).max(200),
   description: z.string().max(2000).optional(),
   role: z.string().max(200).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
-const config = z.strictObject({
+const legacyConfig = z.strictObject({
   schemaVersion: z.literal(1),
   defaults: z.record(z.string(), z.unknown()),
   agentLayout: z.literal('name-slug').optional(),
 });
+const config = z.discriminatedUnion('schemaVersion', [
+  legacyConfig,
+  legacyConfig.extend({ schemaVersion: z.literal(2), agentLayout: z.literal('name-slug') }),
+]);
+
+const recordFields = ['id', 'created', 'source', 'scope', 'inclusion'];
+const recordSchema = z.strictObject({
+  id: logicalId,
+  created: z.string().refine(isUtcTimestamp),
+  source: z.enum(['native-memory', 'agent-note', 'user-correction', 'skill-revision', 'imported']),
+  scope: z.string().refine(isRecordScope),
+  inclusion: z.enum(['essential', 'searchable']).optional(),
+  body: z.string(),
+});
+
+function isUtcTimestamp(value) {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\+00:00)$/.exec(value);
+  if (!match) return false;
+  const normalized = new Date(match[1] + 'Z');
+  return Number.isFinite(normalized.valueOf()) && normalized.toISOString().slice(0, 19) === match[1];
+}
+
+function isRecordScope(value) {
+  if (value === 'agent') return true;
+  if (value.startsWith('project:')) return logicalId.safeParse(value.slice(8)).success;
+  if (!value.startsWith('site:')) return false;
+  const site = value.slice(5);
+  const host = site.replace(/^https?:\/\//i, '');
+  const parts = /^(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?$/i.exec(host);
+  if (!parts || (parts[2] && Number(parts[2]) < 1)) return false;
+  if (!parts[1].startsWith('[') && (parts[1].length > 253 ||
+      !parts[1].split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))) return false;
+  // The URL parser checks the IPv6 structure and the actual port range.
+  return URL.canParse('https://' + host);
+}
+
+function invalidRecord() {
+  throw new MemobotError('INVALID_CONTENT', 'O registro portátil precisa de metadados válidos e de um ID igual ao nome do arquivo.');
+}
+
+export function hasPortableFrontMatter(content) {
+  if (typeof content !== 'string' || !/^\uFEFF?---\r?\n/.test(content)) return false;
+  const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
+  if (header === undefined) return false;
+  const keys = new Set(header.split(/\r?\n/).map(line => line.split(':', 1)[0]));
+  return ['id', 'created', 'source', 'scope'].every(field => keys.has(field));
+}
+
+export function parsePortableRecord(doc, content) {
+  if (!doc || !['memory', 'learning'].includes(doc.kind) || !logicalId.safeParse(doc.id).success) invalidRecord();
+  validateContent(doc, content);
+  const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  if (!front) invalidRecord();
+  const record = { body: content.slice(front[0].length).replace(/^\r?\n/, '') };
+  for (const line of front[1].split(/\r?\n/)) {
+    const colon = line.indexOf(': ');
+    const key = line.slice(0, colon);
+    const scalar = line.slice(colon + 2);
+    if (colon === -1 || !recordFields.includes(key) || Object.hasOwn(record, key) ||
+        !scalar.startsWith('"') || !scalar.endsWith('"')) invalidRecord();
+    try {
+      record[key] = JSON.parse(scalar);
+    } catch {
+      invalidRecord();
+    }
+  }
+  if (!recordSchema.safeParse(record).success || record.id !== doc.id) invalidRecord();
+  return record;
+}
+
+export function validatePortableRecord(doc, content) {
+  parsePortableRecord(doc, content);
+  return content;
+}
+
+export function renderPortableRecord(record, kind = 'memory') {
+  if (!recordSchema.safeParse(record).success || !['memory', 'learning'].includes(kind)) invalidRecord();
+  const rows = recordFields.filter(key => record[key] !== undefined)
+    .map(key => key + ': ' + JSON.stringify(record[key]));
+  return validateContent({ kind, id: record.id }, ['---', ...rows, '---', '', record.body].join('\n'));
+}
 
 export function readConfig(env) {
   const input = z.object({
-    MEMOBOT_GITHUB_REPO_ID: z.string().regex(/^[1-9]\d*$/).refine(value => Number.isSafeInteger(Number(value))).optional(),
+    MEMOBOT_GITHUB_REPO_ID: z.string().regex(/^[1-9]\d*$/).refine(value => Number.isSafeInteger(Number(value))),
     MEMOBOT_GITHUB_REPO: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/),
     MEMOBOT_GITHUB_BRANCH: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/).default('main'),
     MEMOBOT_AGENT_ID: logicalId,
@@ -41,13 +122,16 @@ export function readConfig(env) {
     MEMOBOT_GITHUB_TOKEN: z.string().min(1).regex(/^\S+$/),
   }).safeParse(env);
   if (!input.success) {
+    if (input.error.issues.some(issue => issue.path[0] === 'MEMOBOT_GITHUB_REPO_ID')) {
+      throw new MemobotError('CONFIG_ERROR', 'Defina MEMOBOT_GITHUB_REPO_ID com o ID numérico positivo do repositório aprovado, obtido nos metadados do GitHub.');
+    }
     const names = input.error.issues.map(issue => issue.path[0]).join(', ');
     throw new MemobotError('CONFIG_ERROR', 'Configuração ausente ou inválida em ' + names + '.');
   }
   const settings = input.data;
   return {
     repository: settings.MEMOBOT_GITHUB_REPO,
-    ...(settings.MEMOBOT_GITHUB_REPO_ID ? { repositoryId: Number(settings.MEMOBOT_GITHUB_REPO_ID) } : {}),
+    repositoryId: Number(settings.MEMOBOT_GITHUB_REPO_ID),
     branch: settings.MEMOBOT_GITHUB_BRANCH,
     agentId: settings.MEMOBOT_AGENT_ID,
     role: settings.MEMOBOT_ROLE,
@@ -115,7 +199,7 @@ export function validateContent(doc, content, agentId) {
     }
     const schema = doc.kind === 'profile' ? profile : config;
     if (!schema.safeParse(data).success || (doc.kind === 'profile' && data.id !== agentId)) {
-      throw new MemobotError('INVALID_CONTENT', 'Estrutura ou identidade incompatível com o schemaVersion 1.');
+      throw new MemobotError('INVALID_CONTENT', 'A versão, a estrutura ou a identidade do documento é inválida.');
     }
   }
   if (doc.kind === 'skill') {

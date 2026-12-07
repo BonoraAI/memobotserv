@@ -10,7 +10,7 @@ import { installProject, recordRoutine, routineSpec, uninstallProject, upgradePr
 import { localStore, scannerInfo } from '../src/install-state.js';
 import { packageRoot, prepareRuntime } from '../src/install-runtime.js';
 import { releaseDigest } from '../src/install-release.js';
-import { beginDaily, recordDaily, sealDaily } from '../src/daily-stage.js';
+import { beginDaily, recordDaily, sealDaily, sealHolderSnapshot } from '../src/daily-stage.js';
 import { createOpenBotAdapter, routineFingerprint } from '../src/harness/openbot.js';
 import { runInstalledSync, scanEnv } from '../src/installed-sync.js';
 import { scanDocuments } from '../src/sync-scan.js';
@@ -29,7 +29,7 @@ async function setup(t, { existing, lostCreate = false, scanner, sourceRoot = pa
   const store = localStore(join(workspace, 'installation'));
   const remote = new FakeGitHub();
   const account = { login: 'ficticio', id: 123 };
-  const privateRepo = { full_name: settings.repository, private: true, visibility: 'private', owner: { id: account.id },
+  const privateRepo = { full_name: settings.repository, private: true, visibility: 'private', owner: { id: account.id, login: account.login },
     id: 456, default_branch: 'main' };
   let metadata = existing ? { ...privateRepo, ...existing.metadata } : null;
   if (existing) remote.head = remote.addCommit(existing.files, null, 'Fictitious existing repository');
@@ -88,6 +88,7 @@ test('clean install, withheld remote response, and repeated init with the same i
   const files = remote.commits.get(remote.head).files;
   assert.deepEqual(Object.keys(files).sort(), ['README.md', 'memobot.json']);
   assert.equal(JSON.parse(files['memobot.json']).agentLayout, 'name-slug');
+  assert.equal(JSON.parse(files['memobot.json']).schemaVersion, 2);
   assert.ok(scans.flat().some(doc => doc.path === 'memobot.json'));
   assert.match(await readFile(installed.skill, 'utf8'), /create_routine/);
   assert.match(installed.launcher.prefixArgs.at(-1), /runtime-caller\.(?:ps1|sh)$/);
@@ -145,8 +146,9 @@ test('fictitious init, installed skill, sealed preview, native routine and safe 
     await adapter.collectRecords(value => recordDaily(runId, value, roots, env));
     return sealDaily(runId, roots, env, docs => scanDocuments(docs, env));
   };
-  const sync = async (round, mode) => runInstalledSync({ snapshot: round.snapshot, 'manifest-sha256': round.manifestSha256,
-    digest: round.digest, [mode]: true }, { roots, state: await store.read(), store, token: runtimeToken, fetcher: wire });
+  const sync = async (round, mode, approved = {}, confirmHolder) => runInstalledSync({ snapshot: round.snapshot,
+    'manifest-sha256': round.manifestSha256, digest: round.digest, [mode]: true, ...approved },
+  { roots, state: await store.read(), store, token: runtimeToken, fetcher: wire, confirmHolder });
   const round = await newRound();
   assert.equal(round.secretScan, 'passed');
   await assert.rejects(sync(round, 'run'), { code: 'PREVIEW_REQUIRED' });
@@ -170,6 +172,24 @@ test('fictitious init, installed skill, sealed preview, native routine and safe 
   const syncedHead = remote.head;
   assert.equal((await sync(await newRound(), 'run')).status, 'unchanged');
   assert.equal(remote.head, syncedHead);
+  assert.equal(JSON.parse(remote.commits.get(remote.head).files['agents/agente-ficticio/profile.json']).schemaVersion, 2);
+
+  const own = await adapter.collectOwnMemories(spec.agentId);
+  own.learnings = { coverage: 'complete', entries: [{ id: 'medida-revisada', created: '2026-01-01T00:00:00Z',
+    source: 'user-correction', scope: 'agent', body: 'Indique a unidade da medida.' }] };
+  const holder = await sealHolderSnapshot(own, spec.agentId, roots, env, docs => scanDocuments(docs, env));
+  await assert.rejects(sync(holder, 'run'), { code: 'HOLDER_APPROVAL_REQUIRED' });
+  const holderPreview = await sync(holder, 'dry-run');
+  assert.deepEqual(holderPreview.destination, { repository: settings.repository, repositoryId: 456, branch: 'main' });
+  assert.equal(holderPreview.agentId, spec.agentId);
+  assert.deepEqual(holderPreview.counts, { agents: 1, memories: 1, learnings: 1 });
+  assert.equal(remote.head, syncedHead);
+  const approved = { 'expected-head': holderPreview.head, 'expected-batch': holderPreview.batchDigest };
+  await assert.rejects(sync(holder, 'apply', approved, async () => { throw new Error('Fixture operator refused.'); }), /operator refused/);
+  assert.equal(remote.head, syncedHead);
+  const uploaded = await sync(holder, 'apply', approved, async actual => assert.equal(actual.batchDigest, holderPreview.batchDigest));
+  assert.equal(uploaded.status, 'committed');
+  assert.match(remote.commits.get(uploaded.head).files['agents/agente-ficticio/learnings/medida-revisada.md'], /user-correction/);
   assert.equal((await uninstallProject(store)).action, 'detach_registered_openbot_routine');
   await assert.rejects(recordRoutine(store, 'detached', { ...receipt, routineId: 'other-routine' }), { code: 'ROUTINE_RECEIPT_CONFLICT' });
   await adapter.deleteOwnRoutine(receipt);
@@ -187,7 +207,7 @@ test('fictitious init, installed skill, sealed preview, native routine and safe 
   assert.equal(result.vaultPreserved, true);
   assert.equal(await store.read(), null);
   assert.equal(remote.head, head);
-  assert.deepEqual(writes, ['create', 'commit', 'commit']);
+  assert.deepEqual(writes, ['create', 'commit', 'commit', 'commit']);
 });
 
 function openBot(agentId, skillsRoot) {
@@ -198,8 +218,12 @@ function openBot(agentId, skillsRoot) {
   const adapter = createOpenBotAdapter({ async call(name, args) {
     switch (name) {
       case 'openbot.list_agents': return { agents: [{ id: agentId }] };
-      case 'openbot.read_agent': return { id: args.agentId, name: 'Agente Fictício', title: 'Pesquisa',
+      case 'openbot.read_agent': return { id: args.agentId ?? agentId, name: 'Agente Fictício', title: 'Pesquisa',
         skills: [{ origin: 'local', skillId, installedVersion: 1, enabled: false }] };
+      case 'openbot.list_memories':
+        assert.deepEqual(args, {});
+        return { memories: [{ agentId, id: 'fixture-native-memory', createdAt: '2026-01-01T00:00:00Z',
+          text: 'Use datas ISO.', inclusion: 'searchable' }], hasMore: false, nextCursor: null };
       case 'openbot.list_local_skills': return [{ id: skillId, slug, version: 2 }];
       case 'openbot.read_local_skill':
         skillReads.push(args.revision);

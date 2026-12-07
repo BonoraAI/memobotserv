@@ -1,9 +1,9 @@
 ---
 name: memobotserv-rotina
-description: Configura, confere ou desfaz a rotina diária do memobotserv em uma sessão autorizada do OpenBot. Em uma rodada ativa, coleta perfis, instruções e skills para o repositório privado configurado.
+description: Configura a rotina diária de perfis, instruções e skills e exporta memórias e aprendizados da sessão do próprio titular após revisão.
 ---
 
-# Rotina do memobotserv v0.1.0
+# Rotina do memobotserv v0.2.0
 
 Execute esta skill na sessão do agente escolhido pelo usuário. Use as ferramentas originais do OpenBot, por chamadas diretas ou por `openbot.tool_call` com nome qualificado e argumentos separados.
 
@@ -49,6 +49,23 @@ Mantenha os resultados brutos das ferramentas na sessão. Envie ao CLI somente o
    ```
 
    Relate o estado sanitizado. Se a aplicação confirmar apenas uma movimentação de pastas, a rodada seguinte coleta novamente. Em caso de suspensão ou escrita inconclusiva, pare e encaminhe ao operador. Uma nova aplicação depende de confirmação somente em leitura.
+
+## Exportar memórias e aprendizados do titular
+
+Execute este fluxo quando o usuário pedir a exportação na sessão do próprio agente. O perfil do titular precisa existir no repositório privado, pela coleta básica ou pelo `PROTOCOL.md`. Uma instalação que ainda usa a skill anterior deve importar esta revisão da skill para obter o fluxo.
+
+1. Chame `openbot.read_agent({})` na sessão atual e obtenha o ID. Se o usuário indicou um ID, confirme que é o mesmo. Chame `openbot.list_memories({})` e use somente `{after: nextCursor}` nas páginas seguintes. Confirme que cada memória pertence ao mesmo `agentId`, que os IDs crescem sem repetição e que `hasMore` e `nextCursor` são coerentes. Se houver outra página, o cursor deve ser o ID do último item. Siga até `hasMore: false` e `nextCursor: null`. Confirme novamente o titular com `openbot.read_agent({})`. Erro, repetição, truncamento ou mudança do titular impede a coleta.
+2. Selecione somente fatos duráveis que o usuário autorizou. Minimize o texto, exclua segredos, chats brutos, dados de terceiros e trechos sem autorização. Registre as exclusões na revisão. Para cada memória selecionada, use `id` igual ao SHA-256 em hexadecimal do ID original em UTF-8, `created` igual a `createdAt` UTC quando disponível, `source: "native-memory"`, `body` igual ao texto minimizado e `inclusion` igual à inclusão da memória quando informada. Para registros sem data de origem, use a data UTC da primeira exportação. Use `scope: "agent"` ou `site:<host[:porta] ou origem HTTP(S)>` quando houver site explícito. Recuse site com credenciais, caminho, parâmetros ou fragmento. A sincronização mantém a data já gravada para o mesmo ID.
+3. Para aprendizados, projete somente notas portáveis explicitamente autorizadas pelo titular. Use `source: "user-correction"` para uma correção autorizada, `"skill-revision"` para uma nota de aprendizado revisada a partir de uma revisão real da skill e `"agent-note"` para uma nota própria autorizada. Use ID lógico estável, data UTC, corpo Markdown e escopo `agent`, `project:<slug>` ou `site:<host ou origem>`. O acesso à revisão de uma skill, por si só, não autoriza deduzir aprendizados. Deixe essa categoria indisponível quando faltar fonte explícita.
+4. Projete `{schemaVersion:2,agentId,memories:{coverage,entries},learnings:{coverage,entries}}`. Use `complete` quando a categoria foi coletada integralmente, com `entries: []` quando estiver vazia. Use `partial` ou `unavailable` com `entries: []` para indicar lacuna. Mantenha os textos na sessão protegida e no stdin do processo local. Envie o JSON por stdin com `["collect","--owner-agent",agentId]`. Confira a selagem e a varredura. Os três valores exatos do recibo são `snapshot`, `manifestSha256` e `digest`.
+5. Execute a mesma chamada `sync --dry-run` da coleta básica, usando o recibo desse titular. Em contexto privado, apresente o destino, titular, cobertura, exclusões, caminhos, escopos, fontes e os corpos exatos minimizados que serão gravados. Mostre o `head` e o `batchDigest` da mesma prévia. Se o plano tiver `action: "schema"`, explique que a raiz passa ao schema v2, com os defaults e documentos legados preservados. O operador precisa pausar os escritores v1 antes de aprovar a migração.
+6. Após essa revisão, o operador confiável executa `sync --apply` em seu próprio terminal interativo. A skill prepara o comando e mantém o texto fora dos argumentos. O terminal exige `APROVAR <batchDigest>` ou `MIGRAR-V2 <batchDigest>` quando houver promoção do schema. O selo comprova o conteúdo revisado. A origem do titular é conferida na sessão OpenBot e depende de o operador usar essa coleta autorizada.
+
+   ```text
+   ["sync","--snapshot",snapshot,"--manifest-sha256",manifestSha256,"--digest",digest,"--apply","--expected-head",head,"--expected-batch",batchDigest]
+   ```
+
+   A exportação do titular usa sempre essa aprovação manual. Quando o recibo tiver `operation: "promote-schema"` e `syncDeferred: true`, a gravação alterou somente o marcador. Sele de novo o conteúdo do titular e faça outra prévia e aprovação para exportá-lo. Ausência ou coleção vazia preserva os documentos remotos. Se o branch ou o lote mudar, gere nova prévia e confirme com o usuário. Se ocorrer `WRITE_UNKNOWN`, pare para conferência em leitura.
 
 ## Desfazer
 

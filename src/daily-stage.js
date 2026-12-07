@@ -5,6 +5,8 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { agentIdPattern } from './agent-slug.js';
+import { projectHolderSnapshot } from './holder-export.js';
 import { MemobotError } from './model.js';
 import { buildDailySnapshot, projectDailyRecord } from './sync-collect.js';
 import { projectDailySnapshot } from './sync-export.js';
@@ -92,15 +94,31 @@ export async function sealDaily(runId, roots, env, scan) {
     const manifest = await buildDailySnapshot(await readRecords(runId, roots), roots);
     const projection = await projectDailySnapshot(manifest, roots);
     await scan(projection.documents);
-    const bytes = jsonBytes(manifest);
-    const seal = { schemaVersion: 1, runId, digest: projection.digest, manifestSha256: hash(bytes) };
-    const snapshot = join(directory, 'snapshot.json');
-    await writeFile(snapshot, bytes, { flag: 'wx', mode: 0o600 });
-    await writeFile(join(directory, 'seal.json'), jsonBytes(seal), { flag: 'wx', mode: 0o600 });
-    await requirePrivatePath(snapshot, env, false);
-    await requirePrivatePath(join(directory, 'seal.json'), env, false);
-    return { status: 'sealed', ...seal, snapshot, counts: projection.counts, secretScan: 'passed' };
+    return writeSeal(runId, directory, jsonBytes(manifest), projection, env);
   });
+}
+
+export async function sealHolderSnapshot(input, ownerAgentId, roots, env, scan) {
+  if (typeof ownerAgentId !== 'string' || !agentIdPattern.test(ownerAgentId)) {
+    throw new MemobotError('INVALID_COLLECT', 'A coleta do titular exige um identificador de agente válido.');
+  }
+  const bytes = Buffer.from(JSON.stringify(input) ?? '');
+  requireHolderSize(bytes);
+  const projection = projectHolderSnapshot(parseJson(bytes), ownerAgentId);
+  await scan(projection.documents);
+  const { runId } = await beginDaily(roots, env);
+  return withRun(runId, roots, env, directory => writeSeal(runId, directory, bytes, projection, env));
+}
+
+async function writeSeal(runId, directory, bytes, projection, env) {
+  const seal = { schemaVersion: 1, runId, digest: projection.digest, manifestSha256: hash(bytes) };
+  const snapshot = join(directory, 'snapshot.json');
+  const sealPath = join(directory, 'seal.json');
+  await writeFile(snapshot, bytes, { flag: 'wx', mode: 0o600 });
+  await writeFile(sealPath, jsonBytes(seal), { flag: 'wx', mode: 0o600 });
+  await requirePrivatePath(snapshot, env, false);
+  await requirePrivatePath(sealPath, env, false);
+  return { status: 'sealed', ...seal, snapshot, counts: projection.counts, secretScan: 'passed' };
 }
 
 export async function readDailySnapshot(path, roots, env) {
@@ -117,7 +135,15 @@ export async function readDailySnapshot(path, roots, env) {
   if (!seal.success || seal.data.runId !== runId || !bytes || hash(bytes) !== seal.data.manifestSha256) {
     throw new MemobotError('EXPORT_CONFLICT', 'O manifesto da rodada diária diverge do recibo local.');
   }
-  return { input: parseJson(bytes), digest: seal.data.digest, manifestSha256: seal.data.manifestSha256 };
+  const input = parseJson(bytes);
+  if (input?.schemaVersion === 2) requireHolderSize(bytes);
+  return { input, digest: seal.data.digest, manifestSha256: seal.data.manifestSha256 };
+}
+
+function requireHolderSize(bytes) {
+  if (bytes.length > recordLimit) {
+    throw new MemobotError('SOURCE_TOO_LARGE', 'O snapshot do titular excede o limite de 2 MiB.');
+  }
 }
 
 async function readRecords(runId, roots) {

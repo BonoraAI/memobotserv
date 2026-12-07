@@ -7,7 +7,7 @@ import { MemobotError, pathFor, validateContent } from './model.js';
 
 const exec = promisify(execFile);
 const apiRoot = 'https://api.github.com';
-const configText = JSON.stringify({ schemaVersion: 1, defaults: {}, agentLayout: 'name-slug' }, null, 2) + '\n';
+const configText = JSON.stringify({ schemaVersion: 2, defaults: {}, agentLayout: 'name-slug' }, null, 2) + '\n';
 export const ownerPattern = /^[a-z\d](?:[a-z\d-]{0,37}[a-z\d])?$/i;
 export const repoPattern = /^[a-z\d][a-z\d_.-]{0,99}$/i;
 const ignoredGhEnv = /^(?:GH_(?:TOKEN|ENTERPRISE_TOKEN|HOST|REPO|DEBUG|FORCE_TTY)|GITHUB_(?:TOKEN|ENTERPRISE_TOKEN)|MEMOBOT_GITHUB_TOKEN)$/i;
@@ -48,6 +48,7 @@ export function gitHubInstaller(token, scan, fetchImpl = fetch) {
     const response = await fetchImpl(apiRoot + path, {
       method: body === undefined ? 'GET' : 'POST',
       redirect: 'error',
+      cache: 'no-store',
       headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json', 'User-Agent': 'memobotserv' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -62,27 +63,38 @@ export function gitHubInstaller(token, scan, fetchImpl = fetch) {
     }
   };
   const repository = (owner, repo) => request('/repos/' + owner + '/' + repo, undefined, true);
+  const account = async expectedLogin => {
+    const identity = await request('/user');
+    if (typeof identity?.login !== 'string' || !ownerPattern.test(identity.login) ||
+        identity.login.toLowerCase() !== expectedLogin.toLowerCase() ||
+        !Number.isSafeInteger(identity.id) || identity.id <= 0) {
+      throw error('ACCOUNT_MISMATCH', 'The authenticated GitHub account does not match this installation.');
+    }
+    return { owner: identity.login.toLowerCase(), ownerId: identity.id };
+  };
   return {
-    async account(expectedLogin) {
-      const account = await request('/user');
-      if (!ownerPattern.test(account?.login ?? '') || account.login.toLowerCase() !== expectedLogin.toLowerCase() ||
-          !Number.isSafeInteger(account.id) || account.id <= 0) {
-        throw error('ACCOUNT_MISMATCH', 'The authenticated GitHub account does not match this installation.');
-      }
-      return { owner: account.login.toLowerCase(), ownerId: account.id };
-    },
+    account,
     repository,
-    async createPrivate(owner, repo, installationId) {
+    async createPrivate(expectedAccount, repo, installationId) {
       const marker = bootstrapMarker(installationId);
-      try {
-        await request('/user/repos', { name: repo, private: true, auto_init: true, description: marker });
-      } catch (cause) {
-        const current = await repository(owner, repo).catch(() => null);
-        if (current?.description === marker) return current;
-        throw cause;
+      const verifiedAccount = await account(expectedAccount.owner);
+      if (verifiedAccount.ownerId !== expectedAccount.ownerId) {
+        throw error('ACCOUNT_MISMATCH', 'The authenticated GitHub account changed before repository creation.');
       }
-      const current = await repository(owner, repo);
-      if (!current || current.description !== marker) throw error('CREATE_UNCONFIRMED', 'The created repository could not be confirmed.');
+      let created;
+      try {
+        created = await request('/user/repos', { name: repo, private: true, auto_init: true, description: marker });
+      } catch (cause) {
+        const current = await repository(expectedAccount.owner, repo).catch(() => null);
+        if (current?.description !== marker) throw cause;
+        checkPrivateRepository(current, expectedAccount, repo);
+        return current;
+      }
+      const current = await repository(expectedAccount.owner, repo);
+      if (!current || current.description !== marker || !Number.isSafeInteger(created?.id) || created.id <= 0) {
+        throw error('CREATE_UNCONFIRMED', 'The created repository could not be confirmed.');
+      }
+      checkPrivateRepository(current, expectedAccount, repo, created.id);
       return current;
     },
     async initialize(opts) {
@@ -122,8 +134,9 @@ export function bootstrapMarker(id) {
 }
 
 export function checkPrivateRepository(remote, account, repo, priorId) {
-  if (remote?.full_name?.toLowerCase() !== account.owner + '/' + repo.toLowerCase() || remote.private !== true ||
-      remote.visibility !== 'private' || remote.owner?.id !== account.ownerId || !Number.isSafeInteger(remote.id) ||
+  if (typeof remote?.full_name !== 'string' || remote.full_name.toLowerCase() !== account.owner + '/' + repo.toLowerCase() ||
+      remote.private !== true || remote.visibility !== 'private' || remote.owner?.id !== account.ownerId ||
+      typeof remote.owner.login !== 'string' || remote.owner.login.toLowerCase() !== account.owner || !Number.isSafeInteger(remote.id) ||
       remote.id <= 0 || (priorId != null && priorId !== remote.id) ||
       !/^[a-z\d][a-z\d_-]{0,99}$/i.test(remote.default_branch ?? '')) {
     throw error('REPOSITORY_UNSAFE', 'A private repository owned by the authenticated account is required.');

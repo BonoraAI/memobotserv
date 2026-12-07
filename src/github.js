@@ -35,6 +35,7 @@ export class GitHub {
       const options = {
         method: body === undefined ? 'GET' : 'POST',
         redirect: 'error',
+        cache: 'no-store',
         signal: deadline,
         headers: {
           Accept: 'application/vnd.github+json',
@@ -71,12 +72,17 @@ export class GitHub {
   }
 
   async ensurePrivate(signal) {
+    const { repositoryId, repository, branch } = this.settings;
+    if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) {
+      throw new MemobotError('CONFIG_ERROR', 'A configuração exige o ID numérico positivo do repositório aprovado.');
+    }
     const repo = await this.request(this.repo, { signal });
-    const id = this.settings.repositoryId;
-    if (repo.private !== true || repo.visibility !== 'private' ||
-        (id !== undefined && (!Number.isSafeInteger(repo.id) || repo.id <= 0 || String(repo.id) !== String(id))) ||
-        repo.full_name?.toLowerCase() !== this.settings.repository.toLowerCase()) {
-      throw new MemobotError('UNSAFE_REPOSITORY', 'A operação exige o repositório privado configurado.');
+    const name = repository.toLowerCase();
+    if (repo?.private !== true || repo.visibility !== 'private' || repo.id !== repositoryId ||
+        typeof repo.full_name !== 'string' || repo.full_name.toLowerCase() !== name ||
+        typeof repo.owner?.login !== 'string' || repo.owner.login.toLowerCase() !== name.split('/')[0] ||
+        typeof repo.default_branch !== 'string' || repo.default_branch !== branch) {
+      throw new MemobotError('UNSAFE_REPOSITORY', 'O GitHub não confirmou o proprietário, o ID, a privacidade e o branch padrão configurados.');
     }
   }
 

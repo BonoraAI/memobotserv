@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { beginDaily, parseJson, recordDaily, sealDaily } from './daily-stage.js';
+import { beginDaily, parseJson, recordDaily, sealDaily, sealHolderSnapshot } from './daily-stage.js';
 import { gitHubInstaller, ghCredential } from './install-github.js';
 import { installProject, recordRoutine, requireInstallation, routineSpec, uninstallProject, upgradeProject } from './install.js';
 import { commitPattern, detectHarness, localLayout, localStore, regularDirectory, scannerInfo, sha256Pattern, verifyScanner } from './install-state.js';
@@ -18,7 +18,7 @@ const commands = {
     time: 'string', timezone: 'string', commit: 'string', 'tree-sha256': 'string' },
   upgrade: { source: 'string', commit: 'string', 'tree-sha256': 'string' },
   'release-digest': {},
-  collect: { begin: 'boolean', record: 'boolean', seal: 'boolean', 'run-id': 'string' },
+  collect: { begin: 'boolean', record: 'boolean', seal: 'boolean', 'run-id': 'string', 'owner-agent': 'string' },
   sync: { snapshot: 'string', 'manifest-sha256': 'string', digest: 'string', 'dry-run': 'boolean', apply: 'boolean',
     run: 'boolean', 'expected-head': 'string', 'expected-batch': 'string' },
   routine: { receipt: 'boolean', record: 'boolean', detached: 'boolean' },
@@ -34,6 +34,7 @@ try {
       'memobotserv init --commit SHA --tree-sha256 SHA [--plan] [--repo name] [--harness openbot] [--time HH:mm] [--timezone zone]\n' +
       'memobotserv upgrade --source ABSOLUTE_PATH --commit SHA --tree-sha256 SHA\nmemobotserv release-digest\n' +
       'memobotserv collect --begin | --record --run-id ID | --seal --run-id ID\n' +
+      'memobotserv collect --owner-agent ID (sealed snapshot from stdin)\n' +
       'memobotserv sync --snapshot FILE --manifest-sha256 SHA --digest SHA (--dry-run | --run | --apply)\n' +
       'memobotserv routine --receipt | --record | --detached\nmemobotserv uninstall\nmemobotserv mcp');
   } else {
@@ -106,9 +107,14 @@ async function dispatch(command, args, layout) {
 }
 
 async function collect(options, roots, state) {
+  const env = scanEnv(state.scanner);
+  if (options['owner-agent'] !== undefined) {
+    if (!options['owner-agent'] || Object.keys(options).length !== 1) invalid();
+    const input = parseJson(await collectBytes(process.stdin, 2 * 1024 * 1024));
+    return sealHolderSnapshot(input, options['owner-agent'], roots, env, docs => scanDocuments(docs, env));
+  }
   onlyOne(options, ['begin', 'record', 'seal']);
   if (Boolean(options.begin) === Boolean(options['run-id'])) invalid();
-  const env = scanEnv(state.scanner);
   if (options.begin) return beginDaily(roots, env);
   if (options.record) {
     const value = parseJson(await collectBytes(process.stdin, 2 * 1024 * 1024));

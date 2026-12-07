@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { MemobotError, assertSafeBlob, assertBlobSize, gitBlobSha, identify, pathFor, validateContent, kinds, sha } from './model.js';
-import { layoutConflict, readAgentLayout } from './remote-layout.js';
+import { MemobotError, assertSafeBlob, assertBlobSize, gitBlobSha, hasPortableFrontMatter, identify, kinds,
+  parsePortableRecord, pathFor, sha, validateContent } from './model.js';
+import { layoutConflict, profileFitsFolder, readAgentLayout } from './remote-layout.js';
 
 const singleton = new Set(['config', 'profile', 'instructions']);
 const groups = { memory: 'memories', learning: 'learnings', skill: 'skills', skill_file: 'skills' };
@@ -20,6 +21,7 @@ export class Memobot {
   constructor(settings, github) {
     this.settings = settings;
     this.github = github;
+    this.configuration = new WeakMap();
   }
 
   async open(revision, signal) {
@@ -31,6 +33,7 @@ export class Memobot {
 
   async folderFor(snapshot, kind, signal) {
     const { agentId } = this.settings;
+    const config = await this.repositoryConfig(snapshot, signal);
     if (kind === 'config') return agentId;
     const layout = await readAgentLayout(snapshot, this.github, signal);
     if (layout.has(agentId)) {
@@ -40,13 +43,16 @@ export class Memobot {
     }
     if ([...layout.values()].includes(agentId)) throw layoutConflict();
     await snapshot.entry('agents/' + agentId, true);
-    return await this.usesNamedFolders(snapshot, signal) ? null : agentId;
+    return config?.agentLayout === 'name-slug' ? null : agentId;
   }
 
-  async usesNamedFolders(snapshot, signal) {
+  async repositoryConfig(snapshot, signal) {
+    if (this.configuration.has(snapshot)) return this.configuration.get(snapshot);
     const config = pathFor(this.settings.agentId, 'config');
     const entry = await snapshot.entry(config.path);
-    return entry !== null && JSON.parse(await this.read(config, entry, signal)).agentLayout === 'name-slug';
+    const value = entry === null ? null : JSON.parse(await this.read(config, entry, signal));
+    this.configuration.set(snapshot, value);
+    return value;
   }
 
   async list({ kind, revision, cursor }, signal) {
@@ -88,7 +94,7 @@ export class Memobot {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const snapshot = await this.open(undefined, signal);
       const folder = await this.folderFor(snapshot, kind, signal);
-      if (folder === null) throw new MemobotError('NOT_FOUND', 'Crie o agente pela sincronização do OpenBot antes de gravar.');
+      if (folder === null) throw new MemobotError('NOT_FOUND', 'Inicialize o perfil do agente seguindo o PROTOCOL.md ou pela sincronização antes de gravar.');
       const { path } = pathFor(folder, kind, id);
       if (kind === 'skill_file') await this.requireSkill(snapshot, folder, id);
       const current = await snapshot.entry(path);
@@ -97,13 +103,26 @@ export class Memobot {
         throw new MemobotError('REVISION_CONFLICT', 'O documento mudou. Consulte a revisão atual antes de gravar.');
       }
       if (previous === revision) return { head: snapshot.revision, kind, id, revision, changed: false };
-      if (kind === 'config') {
-        const named = current !== null && JSON.parse(await this.read(doc, current, signal)).agentLayout === 'name-slug';
-        assertSameLayout(named, content);
+      const config = await this.repositoryConfig(snapshot, signal);
+      if (config?.schemaVersion === 2 && (kind === 'memory' || kind === 'learning')) {
+        const record = parsePortableRecord(doc, content);
+        if (current !== null) {
+          const prior = await this.read(doc, current, signal);
+          const created = portableCreationTime(doc, prior);
+          if (created !== undefined && created !== record.created) {
+            throw new MemobotError('INVALID_CONTENT', 'A data de criação do registro deve ser preservada.');
+          }
+        }
       }
-      if (kind === 'profile' && current !== null && await this.usesNamedFolders(snapshot, signal)) {
-        const previousName = JSON.parse(await this.read(doc, current, signal)).name;
-        if (JSON.parse(content).name !== previousName) {
+      if (kind === 'config') assertSameLayout(config, content);
+      if (kind === 'profile') {
+        const proposed = JSON.parse(content);
+        const prior = current && JSON.parse(await this.read(doc, current, signal));
+        if (proposed.schemaVersion !== (prior?.schemaVersion ?? config?.schemaVersion ?? 1)) {
+          throw new MemobotError('LAYOUT_CHANGE_REQUIRED', 'Altere a versão do perfil pela sincronização.');
+        }
+        if (!profileFitsFolder(folder, proposed)) throw layoutConflict();
+        if (prior && config?.agentLayout === 'name-slug' && proposed.name !== prior.name) {
           throw new MemobotError('LAYOUT_CHANGE_REQUIRED', 'Altere o nome do agente pela sincronização do OpenBot.');
         }
       }
@@ -155,7 +174,10 @@ export class Memobot {
       }
       const content = await this.read(doc, doc.entry, signal);
       if (doc.entry.sha === currentFiles.get(path)?.entry.sha) continue;
-      if (scope === 'config') assertSameLayout(await this.usesNamedFolders(current, signal), content);
+      if (doc.kind === 'profile' && !profileFitsFolder(folder, JSON.parse(content))) {
+        throw new MemobotError('INVALID_SNAPSHOT', 'O perfil de origem é incompatível com a pasta atual do agente.');
+      }
+      if (scope === 'config') assertSameLayout(await this.repositoryConfig(current, signal), content);
       changes.push({ path, content });
     }
     for (const path of deltas) {
@@ -229,8 +251,19 @@ function publicEntry({ kind, id, entry }) {
   return id === undefined ? { kind, revision: entry.sha } : { kind, id, revision: entry.sha };
 }
 
-function assertSameLayout(named, content) {
-  if (named !== (JSON.parse(content).agentLayout === 'name-slug')) {
+function portableCreationTime(doc, content) {
+  if (!hasPortableFrontMatter(content)) return undefined;
+  try {
+    return parsePortableRecord(doc, content).created;
+  } catch (error) {
+    // A legacy Markdown header can contain these keys without using the portable format.
+    if (error.code !== 'INVALID_CONTENT') throw error;
+  }
+}
+
+function assertSameLayout(current, content) {
+  const proposed = JSON.parse(content);
+  if (proposed.schemaVersion !== (current?.schemaVersion ?? 1) || proposed.agentLayout !== current?.agentLayout) {
     throw new MemobotError('LAYOUT_CHANGE_REQUIRED', 'Altere o formato das pastas pela sincronização do OpenBot.');
   }
 }

@@ -31,6 +31,12 @@ export function layoutChange(content) {
   return current.agentLayout === layoutMarker ? null : JSON.stringify({ ...current, agentLayout: layoutMarker }, null, 2) + '\n';
 }
 
+export function portableSchemaChange(content) {
+  const current = JSON.parse(validateContent(config, content, 'exemplo'));
+  return current.schemaVersion === 1 && current.agentLayout === layoutMarker ?
+    JSON.stringify({ ...current, schemaVersion: 2 }, null, 2) + '\n' : null;
+}
+
 export async function readMoveFiles(snapshot, folder) {
   const files = new Map();
   const directories = new Set();
@@ -91,10 +97,8 @@ export async function assertLayoutWrite(github, head, changes, signal) {
     const entry = await snapshot.entry(config.path, true);
     if (!entry) invalidMove();
     const prior = await github.readBlob(entry, signal);
-    const expected = layoutChange(prior);
-    if (!expected || !isDeepStrictEqual(
-      JSON.parse(validateContent(config, marker, 'exemplo')), JSON.parse(expected),
-    )) invalidMove();
+    const expected = layoutChange(prior) ?? portableSchemaChange(prior);
+    if (!expected || !isDeepStrictEqual(JSON.parse(validateContent(config, marker, 'exemplo')), JSON.parse(expected))) invalidMove();
     additions.delete(config.path);
   }
   if (!groups.size) return;

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { createOpenBotAdapter, routineFingerprint, routineInstruction } from '../src/harness/openbot.js';
 import { buildDailySnapshot } from '../src/sync-collect.js';
+import { projectHolderSnapshot } from '../src/holder-export.js';
 import { launcherDescriptor } from '../src/install-runtime.js';
 import { createOpenBotSkillRoot } from './openbot-skill-fixtures.js';
 
@@ -286,4 +287,166 @@ test('o descritor emitido pelo instalador encaixa na instrução da rotina', {
     prefixArgs: [...(windows ? ['-NoProfile', '-NoLogo', '-File'] : []), join(directory, name)],
   });
   assert.ok(routineInstruction(spec.instruction, installed).includes(JSON.stringify(installed)));
+});
+
+
+function memoryRow(id, changes = {}) {
+  return {
+    agentId, id, text: 'Preferência fictícia para teste.', inclusion: 'searchable',
+    origin: 'manual', userControlled: true, revision: 2, updatedAt: '2000-01-01T00:00:00Z',
+    ...changes,
+  };
+}
+
+function memoriesClient(pages, profiles = [{ id: agentId }]) {
+  const calls = [];
+  let page = 0;
+  let profile = 0;
+  return {
+    calls,
+    client: {
+      async call(name, args) {
+        calls.push([name, args]);
+        if (name === 'openbot.read_agent') {
+          assert.deepEqual(args, {});
+          return profiles[Math.min(profile++, profiles.length - 1)];
+        }
+        assert.equal(name, 'openbot.list_memories');
+        assert.ok(page < pages.length);
+        return pages[page++];
+      },
+    },
+  };
+}
+
+test('recolhe todas as páginas do titular, com cursor oficial no pedido e projeção mínima no envelope', async () => {
+  const { client, calls } = memoriesClient([
+    { memories: [memoryRow('memory-001', {
+      site: 'HTTPS://Example.Invalid:443', createdAt: '2001-02-03T04:05:06.004567Z',
+    })], hasMore: true, nextCursor: 'memory-001' },
+    { memories: [memoryRow('memory-002', { inclusion: 'essential' }), memoryRow('memory-003')], hasMore: false, nextCursor: null },
+  ]);
+  const result = await createOpenBotAdapter(client).collectOwnMemories(agentId);
+  const exportedAt = result.memories.entries[1].created;
+  assert.match(exportedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  const entry = (sourceId, created, scope, inclusion) => ({
+    id: createHash('sha256').update(sourceId).digest('hex'),
+    created, source: 'native-memory', scope, body: 'Preferência fictícia para teste.', inclusion,
+  });
+  assert.deepEqual(result, {
+    schemaVersion: 2,
+    agentId,
+    memories: {
+      coverage: 'complete',
+      entries: [
+        entry('memory-001', '2001-02-03T04:05:06.004567Z', 'site:https://example.invalid', 'searchable'),
+        entry('memory-002', exportedAt, 'agent', 'essential'),
+        entry('memory-003', exportedAt, 'agent', 'searchable'),
+      ],
+    },
+    learnings: { coverage: 'unavailable', entries: [] },
+  });
+  assert.deepEqual(calls, [
+    ['openbot.read_agent', {}],
+    ['openbot.list_memories', {}],
+    ['openbot.list_memories', { after: 'memory-001' }],
+    ['openbot.read_agent', {}],
+  ]);
+});
+
+test('aceita coleção vazia confirmada e bloqueia usuário ou identidade de sessão divergentes', async () => {
+  const empty = { memories: [], hasMore: false, nextCursor: null };
+  const own = memoriesClient([empty]);
+  const wrong = memoriesClient([], [{ id: secondAgentId }]);
+  await assert.rejects(createOpenBotAdapter(wrong.client).collectOwnMemories(agentId), { code: 'OPENBOT_MEMORY_OWNER_MISMATCH' });
+  assert.deepEqual(wrong.calls, [['openbot.read_agent', {}]]);
+  await assert.rejects(createOpenBotAdapter(wrong.client).collectOwnMemories('agente-inválido'), { code: 'OPENBOT_RESPONSE_INVALID' });
+  assert.equal(wrong.calls.length, 1);
+  assert.deepEqual(await createOpenBotAdapter(own.client).collectOwnMemories(agentId),
+    { schemaVersion: 2, agentId, memories: { coverage: 'complete', entries: [] }, learnings: { coverage: 'unavailable', entries: [] } });
+
+  const drift = memoriesClient([empty], [{ id: agentId }, { id: secondAgentId }]);
+  await assert.rejects(createOpenBotAdapter(drift.client).collectOwnMemories(agentId), { code: 'OPENBOT_MEMORY_OWNER_MISMATCH' });
+});
+
+test('rejeita resposta ambígua, registro de outro titular ou metadados inválidos', async () => {
+  const invalid = [
+    [{ memories: [], nextCursor: null }, 'OPENBOT_RESPONSE_INVALID'],
+    [{ memories: [], hasMore: false }, 'OPENBOT_RESPONSE_INVALID'],
+    [{ memories: [], hasMore: false, nextCursor: null, error: 'erro fictício' }, 'OPENBOT_RESPONSE_INVALID'],
+    [{ memories: [memoryRow('memory-001', { agentId: secondAgentId })], hasMore: false, nextCursor: null }, 'OPENBOT_MEMORY_OWNER_MISMATCH'],
+    [{ memories: [memoryRow('memory-001', { agentId: undefined })], hasMore: false, nextCursor: null }, 'OPENBOT_RESPONSE_INVALID'],
+    [{ memories: [memoryRow('memory-001', { inclusion: 'incerta' })], hasMore: false, nextCursor: null }, 'OPENBOT_RESPONSE_INVALID'],
+    ...[
+      { site: 'https://example.invalid/caminho' },
+      { site: 'https://example.invalid/a/..' },
+      { site: 'https://example.invalid?query=exemplo' },
+      { site: 'https://example.invalid#exemplo' },
+      { site: 'https://exemplo:segredo-ficticio@example.invalid' },
+      { site: 'example.invalid:65536' },
+      { createdAt: '2001-02-30T04:05:06.000Z' },
+    ].map(changes => [
+      { memories: [memoryRow('memory-001', changes)], hasMore: false, nextCursor: null }, 'OPENBOT_RESPONSE_INVALID',
+    ]),
+    [{ success: false, contentItems: [{ type: 'inputText', text: 'detalhe fictício' }] }, 'OPENBOT_TOOL_FAILED'],
+  ];
+  for (const [page, code] of invalid) {
+    const { client } = memoriesClient([page]);
+    await assert.rejects(createOpenBotAdapter(client).collectOwnMemories(agentId), { code });
+  }
+});
+
+test('interrompe paginação com cursor incoerente, repetição, retrocesso ou página final faltante', async () => {
+  const first = { memories: [memoryRow('memory-002')], hasMore: true, nextCursor: 'memory-002' };
+  const invalid = [
+    [{ ...first, nextCursor: null }],
+    [{ ...first, hasMore: false }],
+    [{ ...first, nextCursor: 'memory-003' }],
+    [{ ...first, memories: [] }],
+    [first, first],
+    [first, { memories: [memoryRow('memory-001')], hasMore: false, nextCursor: null }],
+    [first, { memories: [], hasMore: false, nextCursor: null }],
+    [{ memories: [memoryRow('memory-001'), memoryRow('memory-001')], hasMore: false, nextCursor: null }],
+  ];
+  for (const pages of invalid) {
+    const { client } = memoriesClient(pages);
+    await assert.rejects(createOpenBotAdapter(client).collectOwnMemories(agentId), { code: 'OPENBOT_MEMORY_INCOMPLETE' });
+  }
+});
+
+test('rejeita a rodada inteira quando a coleção excede o limite de 4.096 registros do manifesto', async () => {
+  const records = Array.from({ length: 4097 }, (_, index) => memoryRow('memory-' + String(index).padStart(4, '0')));
+  const pages = [];
+  for (let index = 0; index < records.length; index += 25) {
+    const memories = records.slice(index, index + 25);
+    const hasMore = index + 25 < records.length;
+    pages.push({ memories, hasMore, nextCursor: hasMore ? memories.at(-1).id : null });
+  }
+  const { client } = memoriesClient(pages);
+  await assert.rejects(createOpenBotAdapter(client).collectOwnMemories(agentId), { code: 'OPENBOT_MEMORY_INCOMPLETE' });
+});
+
+
+test('preserva o corpo e canonicaliza escopos de host com porta e IPv6', async () => {
+  const body = 'Preferência fictícia.\r\n  Linha com recuo.  ';
+  const { client } = memoriesClient([{
+    memories: [
+      memoryRow('memory-001', { site: 'Example.Invalid.:00443', text: body }),
+      memoryRow('memory-002', { site: '[2001:0db8::1]:08443' }),
+      memoryRow('memory-003', { site: 'HTTP://[2001:db8::2]:80', createdAt: '2002-03-04T05:06:07.89+00:00' }),
+    ],
+    hasMore: false, nextCursor: null,
+  }]);
+  const collected = await createOpenBotAdapter(client).collectOwnMemories(agentId);
+  const entries = collected.memories.entries;
+  assert.equal(entries[0].body, body);
+  assert.equal(entries[2].created, '2002-03-04T05:06:07.89+00:00');
+  assert.deepEqual(entries.map(item => item.scope), [
+    'site:example.invalid:443', 'site:[2001:db8::1]:8443', 'site:http://[2001:db8::2]',
+  ]);
+
+  const projected = projectHolderSnapshot(collected, agentId);
+  assert.deepEqual(projected.counts, { agents: 1, memories: 3, learnings: 0 });
+  assert.deepEqual(projected.gaps, [{ agentId, category: 'learnings', reason: 'unavailable' }]);
+  assert.ok(projected.documents.find(doc => doc.record.id === entries[0].id).content.endsWith(body));
 });

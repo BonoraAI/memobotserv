@@ -57,7 +57,7 @@ export async function installProject(options, services) {
     if (remote) checkPrivateRepository(remote, account, state.repo, state.repoId);
     const inspectingExisting = !existing && Boolean(remote);
     if (!existing && !inspectingExisting) await store.save(state);
-    if (!remote) remote = await github.createPrivate(state.owner, state.repo, state.installationId);
+    if (!remote) remote = await github.createPrivate(account, state.repo, state.installationId);
     const validated = checkPrivateRepository(remote, account, state.repo, state.repoId);
     if (state.branch && state.branch !== validated.branch) throw fail('BRANCH_CHANGED', 'The default branch changed since installation.');
     state = { ...state, ...validated };

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 import { z } from 'zod';
 import { projectDailyRecord } from '../sync-collect.js';
+import { documentLimit } from '../sync-files.js';
 
 const agentId = z.string().regex(/^agent-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).length(42);
 const routineId = z.string().regex(/^[a-zA-Z0-9_-]+$/).min(1).max(200);
@@ -30,6 +31,21 @@ const listSchema = z.object({
   routines: z.array(z.object({ id: routineId, name: routineName }).passthrough()),
   webhookRoutines: z.array(z.object({ id: routineId, name: routineName })),
 });
+const memoryId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}(?![\s\S])/);
+const memoryPage = z.strictObject({
+  memories: z.array(z.object({
+    agentId,
+    id: memoryId,
+    text: z.string().min(1).max(documentLimit)
+      .refine(text => text.trim().length > 0 && text.isWellFormed() && !text.includes('\0')),
+    inclusion: z.enum(['essential', 'searchable']),
+    site: z.string().max(2048).optional(),
+    createdAt: z.string().max(40).optional(),
+  })).max(25),
+  hasMore: z.boolean(),
+  nextCursor: memoryId.nullable(),
+});
+const maxMemoryRecords = 4096;
 const launcherSchema = z.strictObject({
   executable: z.string().max(4096), prefixArgs: z.array(z.string().max(4096)).max(4),
 });
@@ -46,6 +62,8 @@ const messages = {
   OPENBOT_TOOL_FAILED: 'O OpenBot não confirmou a consulta solicitada.',
   OPENBOT_RESPONSE_INVALID: 'A resposta do OpenBot não segue o contrato da ferramenta.',
   OPENBOT_CATALOG_INCOMPLETE: 'O OpenBot indicou skills locais indisponíveis no catálogo.',
+  OPENBOT_MEMORY_OWNER_MISMATCH: 'A sessão ou a página de memórias não pertence ao agente esperado.',
+  OPENBOT_MEMORY_INCOMPLETE: 'O OpenBot não confirmou a leitura integral das páginas de memórias.',
   OPENBOT_ROUTINE_CONFLICT: 'Há uma rotina com nome, identificador ou conteúdo diferente do recibo.',
   OPENBOT_ROUTINE_UNCONFIRMED: 'O OpenBot não confirmou a alteração. Confira a rotina em modo leitura.',
 };
@@ -170,6 +188,42 @@ export function createOpenBotAdapter(client) {
       await writeRecord(await readRecord('catalog-end', 'list_local_skills', {}));
     },
 
+    async collectOwnMemories(expectedAgentId) {
+      const owner = checked(agentId, expectedAgentId);
+      async function requireOwner() {
+        const profile = await call('read_agent', {});
+        if (profile?.id !== owner || profile.error !== undefined) fail('OPENBOT_MEMORY_OWNER_MISMATCH');
+      }
+
+      await requireOwner();
+      const entries = [];
+      const exportedAt = new Date().toISOString();
+      let after = null;
+      do {
+        const page = checked(memoryPage, await call('list_memories', after === null ? {} : { after }));
+        if (page.hasMore !== (page.nextCursor !== null) ||
+            (!page.memories.length && (page.hasMore || after !== null)) ||
+            entries.length + page.memories.length > maxMemoryRecords) fail('OPENBOT_MEMORY_INCOMPLETE');
+
+        let previousId = after;
+        for (const memory of page.memories) {
+          if (memory.agentId !== owner) fail('OPENBOT_MEMORY_OWNER_MISMATCH');
+          if (previousId !== null && memory.id <= previousId) fail('OPENBOT_MEMORY_INCOMPLETE');
+          previousId = memory.id;
+          entries.push(memoryEntry(memory, exportedAt));
+        }
+        if (page.hasMore && page.nextCursor !== previousId) fail('OPENBOT_MEMORY_INCOMPLETE');
+        after = page.nextCursor;
+      } while (after !== null);
+
+      await requireOwner();
+      return {
+        schemaVersion: 2,
+        agentId: owner,
+        memories: { coverage: 'complete', entries },
+        learnings: { coverage: 'unavailable', entries: [] },
+      };
+    },
     async createRoutine(spec, ownReceipt, launcher) {
       const normalized = checked(routineSpec, spec);
       const { agentId, name, schedule, timezone } = normalized;
@@ -252,6 +306,44 @@ export function createOpenBotAdapter(client) {
   };
 }
 
+function memoryEntry({ id, text, inclusion, site, createdAt }, exportedAt) {
+  let created = exportedAt;
+  if (createdAt !== undefined) {
+    const utc = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\+00:00)(?![\s\S])/.exec(createdAt);
+    if (!utc) fail('OPENBOT_RESPONSE_INVALID');
+    const wholeSecond = utc[1] + '.000Z';
+    const parsed = new Date(wholeSecond);
+    if (!Number.isFinite(parsed.valueOf()) || parsed.toISOString() !== wholeSecond) fail('OPENBOT_RESPONSE_INVALID');
+    created = createdAt;
+  }
+  return {
+    id: createHash('sha256').update(id, 'utf8').digest('hex'),
+    created, source: 'native-memory', scope: memoryScope(site), body: text, inclusion,
+  };
+}
+
+function memoryScope(site) {
+  if (site === undefined) return 'agent';
+  const parts = /^(?:(https?):\/\/)?(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?(?![\s\S])/i.exec(site);
+  if (!parts) fail('OPENBOT_RESPONSE_INVALID');
+
+  const [, scheme, address, port] = parts;
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) fail('OPENBOT_RESPONSE_INVALID');
+  let parsed;
+  try {
+    parsed = new URL((scheme ?? 'http') + '://' + address + (port === undefined ? '' : ':' + port));
+  } catch {
+    fail('OPENBOT_RESPONSE_INVALID');
+  }
+
+  const host = parsed.hostname.replace(/\.$/, '');
+  const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!host.startsWith('[') && (host.length > 253 || !host.split('.').every(label => dnsLabel.test(label)))) {
+    fail('OPENBOT_RESPONSE_INVALID');
+  }
+  if (scheme) return 'site:' + parsed.protocol + '//' + host + (parsed.port ? ':' + parsed.port : '');
+  return 'site:' + host + (port === undefined ? '' : ':' + Number(port));
+}
 function checked(schema, value) {
   const result = schema.safeParse(value);
   if (!result.success) fail('OPENBOT_RESPONSE_INVALID');

@@ -9,6 +9,7 @@ const hash = value => createHash('sha1').update(value).digest('hex');
 
 export const settings = {
   repository: owner,
+  repositoryId: 456,
   branch: 'main',
   agentId: 'exemplo',
   role: 'agent',
@@ -105,7 +106,8 @@ export class FakeGitHub {
       return this.commit(JSON.parse(options.body));
     }
     if (pathname === api) {
-      return Response.json({ full_name: owner, private: this.private, visibility: this.private ? 'private' : 'public' });
+      return Response.json({ full_name: owner, id: settings.repositoryId, owner: { login: 'ficticio' },
+        default_branch: settings.branch, private: this.private, visibility: this.private ? 'private' : 'public' });
     }
     if (pathname === api + '/git/ref/heads/main') {
       return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha: this.head } });

@@ -11,7 +11,7 @@ const snapshotLimit = 24 * 1024 * 1024;
 const help = [
   'memobotserv sync (--dry-run | --apply) --snapshot <file|->',
   '  --agents-root <directory> --skills-root <directory>',
-  '  --repo <owner/repository> [--branch main]   Private GitHub destination',
+  '  --repo <owner/repository> [--branch main]   Private GitHub destination and its default branch',
   '  --dry-run --offline                      Validate and scan without a connection',
   '  --apply --expected-head <SHA> --expected-batch <SHA256>',
   '  --expected-digest <SHA256>                Pin the exported content',
@@ -19,7 +19,8 @@ const help = [
   '  --daily --expected-manifest <SHA256> --expected-digest <SHA256>   Use a sealed collection',
   '  --allow-partial                           Apply explicitly accepted coverage gaps',
   'Environment: MEMOBOT_AGENTS_ROOT, MEMOBOT_SKILLS_ROOT, MEMOBOT_GITHUB_REPO,',
-  '  MEMOBOT_GITHUB_BRANCH, MEMOBOT_GITHUB_REPO_ID, MEMOBOT_GITHUB_TOKEN and MEMOBOT_SYNC_GITLEAKS.',
+  '  MEMOBOT_GITHUB_BRANCH, MEMOBOT_GITHUB_TOKEN and MEMOBOT_SYNC_GITLEAKS.',
+  '  Online access requires MEMOBOT_GITHUB_REPO_ID, the approved numeric GitHub repository ID.',
 ].join('\n');
 
 try {
